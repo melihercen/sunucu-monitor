@@ -8,6 +8,26 @@ import time
 
 import psutil
 
+# Salt okunur sanal/salt paket bağlantıları: dolu görünürler ama diski temsil etmezler
+# (Snap paketleri, ISO/squashfs imajları, loop aygıtları).
+_SKIP_FSTYPES = {"squashfs", "iso9660", "udf", "erofs", "cramfs"}
+
+
+def _skip_partition(part) -> bool:
+    if "cdrom" in part.opts or not part.fstype:
+        return True
+    if part.fstype in _SKIP_FSTYPES:
+        return True
+    if part.device.startswith("/dev/loop"):
+        return True
+    mount = part.mountpoint.replace("\\", "/")
+    if mount == "/snap" or mount.startswith("/snap/"):
+        return True
+    # Salt okunur bağlanmış bölümler (ro) doluluk takibi için anlamsız
+    if "ro" in part.opts.split(","):
+        return True
+    return False
+
 
 class Collector:
     """CPU, RAM, disk, ağ ve süreç metriklerini örnekler."""
@@ -30,7 +50,7 @@ class Collector:
 
         disks = []
         for part in psutil.disk_partitions(all=False):
-            if "cdrom" in part.opts or not part.fstype:
+            if _skip_partition(part):
                 continue
             try:
                 usage = psutil.disk_usage(part.mountpoint)
