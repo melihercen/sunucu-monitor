@@ -37,7 +37,7 @@ Başlangıç klasörü: bu klasör.
 | CPU kullanımı | %75 | %90 | `sustain_samples` (3) ölçüm üst üste aşılırsa alarm |
 | RAM kullanımı | %80 | %92 | aynı süreklilik kuralı |
 | Swap kullanımı | %60 | %85 | swap tanımlıysa |
-| Disk doluluğu | %85 | %95 | her bölüm ayrı izlenir |
+| Disk doluluğu | %85 | %95 | her bölüm ayrı izlenir; `/snap`, squashfs/ISO imajları, `/dev/loop` aygıtları ve salt okunur (ro) bölümler atlanır |
 | Süreç çalışıyor mu | — | ✓ | süreç yoksa anında kritik alarm |
 | Port dinliyor mu | — | ✓ | TCP bağlantısı kurulamazsa anında kritik alarm |
 | Log dosyası hataları | — | ✓ | `ERROR`, `CRITICAL`, `FATAL`, `SEVERE`, `Exception`, `Traceback` |
@@ -90,6 +90,11 @@ erişilemez hale gelirse kritik alarm verir:
 ```
 
 `"critical": false` yaparsanız alarm "Uyarı" seviyesinde gelir.
+
+> Uzak düğümlerde log dosyaları **ajanın kendi `config.json` → `log_watch`**
+> listesinden okunur; merkezdeki `nodes[]` girişine yazılan `log_watch` yok sayılır
+> (başlangıçta bununla ilgili bir uyarı basılır). Süreç ve port tanımları ise
+> merkezdeki `nodes[]` girişinde yapılır — ajanın config'ini değiştirmek gerekmez.
 
 ## Bildirim kanalları (`alerts`)
 
@@ -187,7 +192,11 @@ süreçleri görüntülenir. Sekmedeki simge düğümün durumunu gösterir:
 
 - Birden fazla düğüm varsa üstte düğüm sekmeleri (durum simgesi + aktif alarm sayısı); tek düğümde gizlenir
 - Aktif alarmlar ve başlangıçtan beri süre (tüm düğümler)
-- Seçili düğüm için özet kutuları (CPU, RAM, en dolu disk, swap) + durum etiketi
+- Seçili düğüm için özet kutuları (CPU, RAM, en dolu disk, swap, servis ve portlar) + durum etiketi
+- **İzlenen Servisler ve Portlar**: tanımlı her süreç, port ve log dosyasının anlık durumu
+  (Çalışıyor/Çalışmıyor, Dinleniyor/Kapalı, Sorunsuz/Erişilemiyor; portlar `host:port` ile)
+- **Log Hataları**: izlenen log dosyalarında yakalanan son 50 hata satırı (saat, dosya, seviye, satır);
+  metin arama ve seviye filtresi vardır, liste sabit yükseklikte kaydırılır
 - Son 1 saatin grafikleri (CPU, RAM, ağ trafiği, disk G/Ç) — fareyle üzerine gelince değer gösterir
 - Disk kullanım çubukları, en aktif süreçler, son alarmlar (düğüm sütunuyla), ölçüm geçmişi tablosu
 - Açık/koyu tema işletim sistemi ayarına göre otomatik
