@@ -180,6 +180,48 @@
   .bar-fill.critical { background: var(--critical); }
   .disk-foot { display: flex; justify-content: space-between; font-size: 12px; margin-top: 4px; font-variant-numeric: tabular-nums; }
 
+  /* İzlenen servisler ve portlar */
+  .svc-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 8px 18px; }
+  .svc-row {
+    display: flex; align-items: center; gap: 10px; font-size: 13px;
+    padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+    border-left: 4px solid var(--good);
+  }
+  .svc-row.critical {
+    border-left-color: var(--critical);
+    background: color-mix(in srgb, var(--critical) 7%, var(--surface));
+  }
+  .svc-kind {
+    font-size: 11px; font-weight: 700; color: var(--ink-2); text-transform: uppercase;
+    letter-spacing: 0.3px; min-width: 44px;
+  }
+  .svc-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .svc-name b { font-weight: 600; word-break: break-word; }
+  .svc-name .muted { font-size: 12px; word-break: break-all; }
+
+  /* Log hataları */
+  .log-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+  }
+  .log-head h2 { margin: 0; }
+  .log-filters { display: flex; gap: 8px; flex-wrap: wrap; }
+  .log-filters input, .log-filters select {
+    font: inherit; font-size: 13px; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 8px; padding: 5px 9px;
+  }
+  .log-filters input { width: 220px; max-width: 100%; }
+  .log-filters input:focus, .log-filters select:focus { outline: 2px solid var(--axis); outline-offset: 1px; }
+  .log-scroll { max-height: 300px; overflow-y: auto; }
+  .log-scroll thead th {
+    position: sticky; top: 0; z-index: 1;
+    background: var(--surface); border-bottom: 1px solid var(--axis);
+  }
+  .log-line {
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: 12px; white-space: pre-wrap; word-break: break-all;
+  }
+
   /* Tablolar */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th {
@@ -222,6 +264,26 @@
   </section>
 
   <section class="tiles" id="tiles"></section>
+
+  <section class="card">
+    <h2>İzlenen Servisler ve Portlar</h2>
+    <div id="services"><span class="empty">Yükleniyor…</span></div>
+  </section>
+
+  <section class="card">
+    <div class="log-head">
+      <h2>Log Hataları <span class="muted" id="log-errors-count"></span></h2>
+      <div class="log-filters">
+        <input type="search" id="log-filter-text" placeholder="Satırda ara…" aria-label="Log hatalarında ara">
+        <select id="log-filter-sev" aria-label="Seviye filtresi">
+          <option value="">Tüm seviyeler</option>
+          <option value="critical">Kritik</option>
+          <option value="warning">Uyarı</option>
+        </select>
+      </div>
+    </div>
+    <div class="table-scroll log-scroll" id="log-errors"><span class="empty">Henüz log hatası yok.</span></div>
+  </section>
 
   <section class="charts">
     <article class="card chart-card" data-chart="cpu">
@@ -524,6 +586,45 @@
   try { selectedId = sessionStorage.getItem("sunucu-node"); } catch (_) {}
   let lastState = null;
   let lastSamples = [];
+  let lastLogErrs = [];
+
+  function renderLogErrors() {
+    const el = $("#log-errors");
+    const countEl = $("#log-errors-count");
+    const q = ($("#log-filter-text").value || "").trim().toLocaleLowerCase("tr");
+    const sevFilter = $("#log-filter-sev").value;
+    const all = lastLogErrs;
+    const shown = all.filter((e) => {
+      const sev = e.severity === "critical" ? "critical" : "warning";
+      if (sevFilter && sev !== sevFilter) return false;
+      if (q) {
+        const hay = ((e.line || "") + " " + (e.log || "")).toLocaleLowerCase("tr");
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const scrollTop = el.scrollTop;
+    if (!shown.length) {
+      countEl.textContent = all.length ? `(0 / ${all.length})` : "";
+      el.innerHTML = all.length
+        ? '<span class="empty">Filtreye uyan hata satırı yok.</span>'
+        : '<span class="empty">Henüz log hatası yok.</span>';
+      return;
+    }
+    countEl.textContent = shown.length === all.length ? `(${all.length})` : `(${shown.length} / ${all.length})`;
+    el.innerHTML = `<table>
+      <thead><tr><th>Saat</th><th>Log Dosyası</th><th>Seviye</th><th>Hata Satırı</th></tr></thead>
+      <tbody>${shown.map((e) => {
+        const sev = e.severity === "critical" ? "critical" : "warning";
+        return `<tr>
+          <td class="num">${fmtTime(e.t)}</td>
+          <td>${esc(e.log)}</td>
+          <td class="sev-cell ${sev}">${SEV_ICON[sev]} ${SEV_LABEL[sev]}</td>
+          <td><span class="log-line">${esc(e.line)}</span></td>
+        </tr>`;
+      }).join("")}</tbody></table>`;
+    el.scrollTop = scrollTop;
+  }
 
   function nodeStatus(node) {
     if (node.online === false) return "offline";
@@ -648,8 +749,11 @@
 
     if (!m) {
       $("#tiles").innerHTML = "";
+      $("#services").innerHTML = '<span class="empty">Seçili düğümden henüz ölçüm yok.</span>';
       $("#disks").innerHTML = '<span class="empty">Seçili düğümden henüz ölçüm yok.</span>';
       $("#top-procs").innerHTML = '<span class="empty">Seçili düğümden henüz ölçüm yok.</span>';
+      lastLogErrs = ((node && node.log_errors) || []).slice().reverse();
+      renderLogErrors();
       for (const key of Object.keys(charts)) charts[key].setData(samples);
       return;
     }
@@ -670,11 +774,50 @@
       : "Swap tanımlı değil";
     const swapSev = m.swap.total > 0 ? statusOf(m.swap.percent, th.swap_percent) : "good";
 
+    // İzlenen servisler ve portlar
+    const services = node.services || [];
+    const svcDown = services.filter((s) => s.ok === false).length;
+    const svcUp = services.length - svcDown;
+    const procCount = services.filter((s) => s.kind === "process").length;
+    const portCount = services.filter((s) => s.kind === "port").length;
+    const logCount = services.filter((s) => s.kind === "log").length;
+    const svcSub = services.length
+      ? `${procCount} süreç, ${portCount} port, ${logCount} log`
+      : "Tanımlı izleme yok";
+    const svcEl = $("#services");
+    if (!services.length) {
+      svcEl.innerHTML = '<span class="empty">Bu düğüm için izlenen süreç, port veya log tanımlı değil (config.json → processes / ports / log_watch).</span>';
+    } else {
+      svcEl.innerHTML = `<div class="svc-list">${services.map((s) => {
+        const ok = s.ok !== false;
+        const sev = ok ? "good" : "critical";
+        let kind, detail, stateText;
+        if (s.kind === "process") {
+          kind = "Süreç"; detail = s.name; stateText = ok ? "Çalışıyor" : "Çalışmıyor";
+        } else if (s.kind === "port") {
+          kind = "Port"; detail = `${s.host}:${s.port}`; stateText = ok ? "Dinleniyor" : "Kapalı";
+        } else {
+          kind = "Log"; detail = s.name; stateText = ok ? "Sorunsuz" : "Erişilemiyor";
+        }
+        const showDetail = s.kind === "port" || s.name !== s.label;
+        return `<div class="svc-row ${sev}">
+          <span class="svc-kind">${kind}</span>
+          <span class="svc-name"><b>${esc(s.label)}</b>${showDetail ? `<span class="muted mono">${esc(detail)}</span>` : ""}</span>
+          <span class="chip ${sev}">${SEV_ICON[sev]} ${stateText}</span>
+        </div>`;
+      }).join("")}</div>`;
+    }
+
+    // Log hataları (seçili düğümün son 50 hata satırı, en yeni üstte)
+    lastLogErrs = ((node && node.log_errors) || []).slice().reverse();
+    renderLogErrors();
+
     $("#tiles").innerHTML =
       tile("CPU Kullanımı", fmtNum(m.cpu.percent) + "%", cpuSub, statusOf(m.cpu.percent, th.cpu_percent)) +
       tile("Bellek (RAM)", fmtNum(m.ram.percent) + "%", ramSub, statusOf(m.ram.percent, th.ram_percent)) +
       tile("Disk (en dolu)", maxDisk ? fmtNum(diskPct) + "%" : "—", diskSub, statusOf(diskPct, th.disk_percent)) +
-      tile("Swap Alanı", m.swap.total > 0 ? fmtNum(m.swap.percent) + "%" : "—", swapSub, swapSev);
+      tile("Swap Alanı", m.swap.total > 0 ? fmtNum(m.swap.percent) + "%" : "—", swapSub, swapSev) +
+      tile("Servis ve Portlar", services.length ? `${svcUp}/${services.length}` : "—", svcSub, svcDown ? "critical" : "good");
 
     // Diskler
     const disksEl = $("#disks");
@@ -701,6 +844,9 @@
     // Grafikler
     for (const key of Object.keys(charts)) charts[key].setData(samples);
   }
+
+  $("#log-filter-text").addEventListener("input", renderLogErrors);
+  $("#log-filter-sev").addEventListener("change", renderLogErrors);
 
   $("#node-tabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".node-tab");

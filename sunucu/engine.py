@@ -114,6 +114,10 @@ class Node:
         self.last_error: str | None = None
         self.last_seen: float | None = None
         self.sustain: dict[str, int] = {}
+        # Son ölçümdeki süreç/port/log kontrollerinin durumu (pano için)
+        self.services: list[dict] = []
+        # Log dosyalarında yakalanan hata satırları (pano için)
+        self.log_errors: deque = deque(maxlen=100)
 
     def fetch(self) -> dict:
         """Metrik yükünü döndürür: host, metrics, logs, (uzakta) running_processes."""
@@ -178,6 +182,9 @@ class MonitorEngine:
                 node_id = f"{base}-{counter}"
                 counter += 1
             ids.add(node_id)
+            if entry.get("log_watch"):
+                print(f"[uyarı] '{name}' düğümündeki log_watch merkezde yok sayılır; "
+                      f"uzak log dosyaları ajandaki config.json -> log_watch listesine eklenmelidir.")
             nodes.append(Node(
                 node_id, name, remote=True, cfg_entry=entry,
                 history_size=int(cfg["history_size"]),
@@ -230,6 +237,7 @@ class MonitorEngine:
         th = self.cfg["thresholds"]
         sustain_n = max(1, int(th.get("sustain_samples", 1)))
         conditions: dict[str, tuple[str, str, str]] = {}
+        services: list[dict] = []
 
         def add_threshold(local_key: str, title: str, value: float, limits: dict, detail: str) -> None:
             key = self._key(node, local_key)
@@ -270,7 +278,11 @@ class MonitorEngine:
                 name = p["name"]
                 key = self._key(node, f"process:{name.lower()}")
                 label = p.get("friendly_name") or name
-                if not process_is_running(p, running):
+                ok = process_is_running(p, running)
+                services.append({
+                    "kind": "process", "label": label, "name": name, "ok": ok,
+                })
+                if not ok:
                     conditions[key] = (
                         "critical", self._title(node, f"Süreç: {label}"),
                         f"'{name}' süreci çalışmıyor!",
@@ -283,7 +295,11 @@ class MonitorEngine:
             label = p.get("name") or f"{host}:{port}"
             key = self._key(node, f"port:{host}:{port}")
             timeout = float(p.get("timeout", 2.0))
-            if not check_port(host, port, timeout=timeout):
+            ok = check_port(host, port, timeout=timeout)
+            services.append({
+                "kind": "port", "label": label, "host": host, "port": port, "ok": ok,
+            })
+            if not ok:
                 conditions[key] = (
                     "critical", self._title(node, f"Port: {label}"),
                     f"{host}:{port} adresine bağlanılamıyor (servis çalışmıyor olabilir)",
@@ -291,6 +307,7 @@ class MonitorEngine:
 
         # Log dosyası sonuçları (yerelde doğrudan, uzakta ajanın yanıtından)
         one_shots = []
+        log_errors: list[dict] = []
         for res in payload.get("logs") or []:
             if not isinstance(res, dict):
                 continue
@@ -306,9 +323,31 @@ class MonitorEngine:
                 sev = "critical" if res.get("critical", True) else "warning"
                 one_shots.append((self._key(node, f"log:{name}"), sev,
                                   self._title(node, f"Log Dosyası: {name}"), name, matches))
+                now_ts = time.time()
+                for line in matches:
+                    log_errors.append({
+                        "t": now_ts, "log": name, "line": line[:500],
+                        "severity": sev,
+                    })
+
+        # Log dosyalarının durumu (adlar yerelde watcher'dan, uzakta ajan yanıtından)
+        if node.watcher is not None:
+            log_names = [e["name"] for e in node.watcher.entries]
+        else:
+            log_names = [str(x) for x in (payload.get("log_names") or [])]
+        missing_logs = {str(res.get("name")) for res in (payload.get("logs") or [])
+                        if isinstance(res, dict) and res.get("missing") is not None}
+        for log_name in log_names:
+            services.append({
+                "kind": "log", "label": log_name, "name": log_name,
+                "ok": log_name not in missing_logs,
+            })
 
         with self._lock:
             node.latest = m
+            node.services = services
+            for err in log_errors:
+                node.log_errors.append(err)
             node.history.append(_history_sample(m))
 
         self._reconcile(node, conditions)
@@ -425,6 +464,8 @@ class MonitorEngine:
                         "ports": len(node.ports),
                         "logs": node.log_count,
                     },
+                    "services": [dict(s) for s in node.services],
+                    "log_errors": [dict(e) for e in list(node.log_errors)[-50:]],
                     "uptime": (time.time() - self.started_at),
                 })
             return {

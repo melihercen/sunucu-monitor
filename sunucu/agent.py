@@ -45,6 +45,7 @@ class AgentServer:
                 "running_processes": sorted(running_process_names()),
                 "logs": logs,
                 "log_count": len(self.watcher.entries),
+                "log_names": [e["name"] for e in self.watcher.entries],
             }
 
     def start(self) -> None:
