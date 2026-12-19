@@ -1,0 +1,15 @@
+# Yerel ayarlar ve sırlar (token, webhook, cihaz listesi)
+config.json
+agent.json
+*.local.json
+
+# Çalışma zamanı çıktıları
+alerts.jsonl
+*.log
+
+# Python önbelleği
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
