@@ -9,6 +9,7 @@ from pathlib import Path
 DEFAULT_CONFIG: dict = {
     "interval_seconds": 5,
     "history_size": 720,
+    "history_retention_days": 7,
     "alert_cooldown_seconds": 900,
     "dashboard": {
         "enabled": True,
@@ -31,7 +32,9 @@ DEFAULT_CONFIG: dict = {
     },
     "processes": [],
     "ports": [],
+    "urls": [],
     "log_watch": [],
+    "maintenance": [],
     "alerts": {
         "console": True,
         "sound": True,
@@ -68,6 +71,17 @@ def _limits(raw: dict, default: dict) -> dict:
     return {"warning": warning, "critical": critical}
 
 
+def _hhmm_to_min(value) -> int | None:
+    try:
+        hh, mm = str(value).strip().split(":")
+        hh, mm = int(hh), int(mm)
+    except (ValueError, AttributeError):
+        return None
+    if not (0 <= hh <= 23 and 0 <= mm <= 59):
+        return None
+    return hh * 60 + mm
+
+
 def _normalize(cfg: dict) -> dict:
     try:
         cfg["interval_seconds"] = max(1, int(cfg.get("interval_seconds", 5)))
@@ -81,6 +95,10 @@ def _normalize(cfg: dict) -> dict:
         cfg["alert_cooldown_seconds"] = max(0, int(cfg.get("alert_cooldown_seconds", 900)))
     except (TypeError, ValueError):
         cfg["alert_cooldown_seconds"] = 900
+    try:
+        cfg["history_retention_days"] = max(0.1, float(cfg.get("history_retention_days", 7)))
+    except (TypeError, ValueError):
+        cfg["history_retention_days"] = 7.0
 
     th = cfg.setdefault("thresholds", {})
     defaults = DEFAULT_CONFIG["thresholds"]
@@ -97,12 +115,38 @@ def _normalize(cfg: dict) -> dict:
     except (TypeError, ValueError):
         dash["port"] = 8765
 
-    for key in ("processes", "ports", "log_watch"):
+    for key in ("processes", "ports", "urls", "log_watch", "maintenance"):
         if not isinstance(cfg.get(key), list):
             cfg[key] = []
     cfg["processes"] = [p for p in cfg["processes"] if isinstance(p, dict) and p.get("name")]
     cfg["ports"] = [p for p in cfg["ports"] if isinstance(p, dict) and p.get("port")]
+    cfg["urls"] = [u for u in cfg["urls"] if isinstance(u, dict) and u.get("url")]
     cfg["log_watch"] = [e for e in cfg["log_watch"] if isinstance(e, dict) and e.get("path")]
+
+    # Bakım pencereleri: {"name", "node": "*" veya düğüm id'si, "start": "02:00", "end": "03:00", "days": [...]}
+    maintenance = []
+    for entry in cfg["maintenance"]:
+        if not isinstance(entry, dict):
+            continue
+        start, end = _hhmm_to_min(entry.get("start")), _hhmm_to_min(entry.get("end"))
+        if start is None or end is None or start == end:
+            continue
+        days = entry.get("days")
+        if isinstance(days, list):
+            try:
+                days = sorted({int(d) % 7 for d in days})
+            except (TypeError, ValueError):
+                days = []
+        else:
+            days = []
+        maintenance.append({
+            "name": str(entry.get("name") or "Bakım"),
+            "node": str(entry.get("node") or "*"),
+            "start": start,
+            "end": end,
+            "days": days,
+        })
+    cfg["maintenance"] = maintenance
 
     # Uzak düğümler
     nodes = cfg.get("nodes")
@@ -124,6 +168,8 @@ def _normalize(cfg: dict) -> dict:
                              if isinstance(p, dict) and p.get("name")]
         item["ports"] = [p for p in (item.get("ports") or [])
                          if isinstance(p, dict) and p.get("port")]
+        item["urls"] = [u for u in (item.get("urls") or [])
+                        if isinstance(u, dict) and u.get("url")]
         clean_nodes.append(item)
     cfg["nodes"] = clean_nodes
 

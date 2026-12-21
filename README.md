@@ -40,6 +40,8 @@ Başlangıç klasörü: bu klasör.
 | Disk doluluğu | %85 | %95 | her bölüm ayrı izlenir; `/snap`, squashfs/ISO imajları, `/dev/loop` aygıtları ve salt okunur (ro) bölümler atlanır |
 | Süreç çalışıyor mu | — | ✓ | süreç yoksa anında kritik alarm |
 | Port dinliyor mu | — | ✓ | TCP bağlantısı kurulamazsa anında kritik alarm |
+| URL / HTTP yanıtı | — | ✓ | Durum kodu, yanıt süresi, isteğe bağlı içerik metni |
+| TLS sertifikası | ≤ 14 gün | süresi dolmuş | HTTPS URL'lerde kalan geçerlilik süresi |
 | Log dosyası hataları | — | ✓ | `ERROR`, `CRITICAL`, `FATAL`, `SEVERE`, `Exception`, `Traceback` |
 
 Alarm başladığında bir kez bildirilir, `alert_cooldown_seconds` (varsayılan 15 dk)
@@ -73,6 +75,24 @@ eşik alarmları `sustain_samples` kadar üst üste ölçümden sonra tetiklenir
 ]
 ```
 
+İzlenen URL'ler (`urls`) — HTTP/HTTPS yanıtı merkez makineden istenir; ajan gerekmez.
+Varsayılan olarak 2xx/3xx yanıt "sağlıklı" sayılır, `expect_status` ile tam kod
+(veya kod listesi), `expect_text` ile yanıt gövdesinde aranacak metin belirtilebilir.
+HTTPS URL'lerde sertifikanın kalan gün sayısı da ölçülür; `cert_warn_days`
+(varsayılan 14) altına düşünce uyarı, süresi dolunca kritik alarm üretilir.
+Kendinden imzalı sertifika kullanan cihazlar için `"verify_tls": false` verilebilir
+(sertifika süresi bu durumda ölçülemez):
+
+```json
+"urls": [
+  {"name": "Kurumsal Site", "url": "https://example.com/", "timeout": 5.0, "expect_text": "Hoş geldiniz"},
+  {"name": "Sağlık Ucu", "url": "http://127.0.0.1:8080/health", "expect_status": 200, "critical": false},
+  {"name": "İç Panel", "url": "https://192.168.1.20/", "verify_tls": false, "cert_warn_days": 7}
+]
+```
+
+Uzak düğümlerde de aynı alan düğüm girişine (`nodes[]` → `urls`) eklenir.
+
 İzlenen log dosyaları (`log_watch`) — dosyaya eklenen yeni satırlarda hata
 deseni aranır; eski satırlar alarmlamaz (`from_end: true`). Dosya silinir /
 erişilemez hale gelirse kritik alarm verir:
@@ -95,6 +115,51 @@ erişilemez hale gelirse kritik alarm verir:
 > listesinden okunur; merkezdeki `nodes[]` girişine yazılan `log_watch` yok sayılır
 > (başlangıçta bununla ilgili bir uyarı basılır). Süreç ve port tanımları ise
 > merkezdeki `nodes[]` girişinde yapılır — ajanın config'ini değiştirmek gerekmez.
+
+## Alarm susturma ve bakım pencereleri
+
+**Panodan susturma:** Düğüm seçiliyken üstteki "Bu düğümü sustur" kutusundan
+15 dk – 8 saat arası bir süre seçilir. Süre boyunca o düğümün alarmları yine
+izlenir ve panoda görünür ama konsol/ses/webhook bildirimi gönderilmez
+(susturulmuş alarmlar panoda 🔇 işaretiyle görünür). "Susturmayı kaldır" ile
+hemen geri açılır. Susturma bilgisi bellekte tutulur, merkez yeniden
+başlatılınca sıfırlanır.
+
+**Zamanlı bakım pencereleri (`maintenance`)** — `config.json` üst seviyesine
+eklenir, zamanı gelince kendiliğinden devreye girer ve panelde gösterilir:
+
+```json
+"maintenance": [
+  {
+    "name": "Gece yedekleme",
+    "node": "*",
+    "start": "02:00",
+    "end": "03:00"
+  },
+  {
+    "name": "Web sunucu güncellemesi",
+    "node": "web-sunucusu",
+    "start": "23:00",
+    "end": "01:00",
+    "days": [0, 2, 4]
+  }
+]
+```
+
+- `node`: `"*"` tüm düğümler; ya da düğümün id'si | adı (`web-sunucusu` gibi;
+  id, adın küçük harf/ASCII hali olarak düğüm sekmesinden anlaşılır) — ad da yazılabilir.
+- `start` / `end`: `SS:DD`; `start > end` ise pencere gece yarısını aşar.
+- `days`: isteğe bağlı; `0` = pazartesi … `6` = pazar (boşsa her gün).
+
+## Kalıcı geçmiş ve erişilebilirlik (`history.db`)
+
+Ölçümler `history.db` (SQLite) dosyasına yazılır; merkez yeniden başlasa da
+grafikler geçmişi gösterir. `history_retention_days` (varsayılan `7`) günden
+eski kayıtlar otomatik silinir. Düğüm erişilemediği ölçümler de "çevrimdışı"
+olarak kaydedildiğinden panoda seçilen zaman aralığı için **Erişilebilirlik
+%** değeri hesaplanır. Panodaki "Zaman aralığı" düğmeleriyle 1 saat / 6 saat /
+24 saat / 7 gün arasında geçiş yapılır; grafikler en fazla 720 noktaya
+indirgenerek çizilir.
 
 ## Bildirim kanalları (`alerts`)
 
@@ -191,13 +256,19 @@ süreçleri görüntülenir. Sekmedeki simge düğümün durumunu gösterir:
 `python monitor.py` ile açılır: <http://127.0.0.1:8765/>
 
 - Birden fazla düğüm varsa üstte düğüm sekmeleri (durum simgesi + aktif alarm sayısı); tek düğümde gizlenir
-- Aktif alarmlar ve başlangıçtan beri süre (tüm düğümler)
+  - **Genel** sekmesi (varsayılan): tüm cihazların aktif alarmları cihaz adına göre gruplu, son alarmlar tümü,
+    ayrıca cihaz başına özet kartları (CPU/RAM/disk + aktif alarm sayısı, tıklayınca o cihaza geçer)
+  - Bir cihaz sekmesi seçilince aktif alarmlar ve son alarmlar yalnızca o cihazı gösterir
+- Aktif alarmlar ve başlangıçtan beri süre (Genel'de tüm düğümler gruplu, cihaz sekmesinde yalnızca o düğüm)
 - Seçili düğüm için özet kutuları (CPU, RAM, en dolu disk, swap, servis ve portlar) + durum etiketi
-- **İzlenen Servisler ve Portlar**: tanımlı her süreç, port ve log dosyasının anlık durumu
-  (Çalışıyor/Çalışmıyor, Dinleniyor/Kapalı, Sorunsuz/Erişilemiyor; portlar `host:port` ile)
+- Susturma çubuğu: seçili düğümün alarmlarını geçici kapatma / kaldırma, bakım penceresi durumu
+- **İzlenen Servisler ve Portlar**: tanımlı her süreç, port, URL ve log dosyasının anlık durumu
+  (Çalışıyor/Çalışmıyor, Dinleniyor/Kapalı, Yanıt veriyor/Erişilemiyor — HTTP kodu, ms ve kalan
+  sertifika günüyle, Sorunsuz/Erişilemiyor; portlar `host:port` ile)
 - **Log Hataları**: izlenen log dosyalarında yakalanan son 50 hata satırı (saat, dosya, seviye, satır);
   metin arama ve seviye filtresi vardır, liste sabit yükseklikte kaydırılır
-- Son 1 saatin grafikleri (CPU, RAM, ağ trafiği, disk G/Ç) — fareyle üzerine gelince değer gösterir
+- Zaman aralığı seçici (1 saat / 6 saat / 24 saat / 7 gün) ve seçili aralık için erişilebilirlik yüzdesi
+- Grafikler (CPU, RAM, ağ trafiği, disk G/Ç) — fareyle üzerine gelince değer gösterir
 - Disk kullanım çubukları, en aktif süreçler, son alarmlar (düğüm sütunuyla), ölçüm geçmişi tablosu
 - Açık/koyu tema işletim sistemi ayarına göre otomatik
 

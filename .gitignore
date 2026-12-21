@@ -6,6 +6,9 @@ agent.json
 # Çalışma zamanı çıktıları
 alerts.jsonl
 *.log
+history.db
+history.db-wal
+history.db-shm
 
 # Python önbelleği
 __pycache__/

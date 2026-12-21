@@ -46,6 +46,7 @@
   }
 
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body { margin: 0; padding: 0; }
   body {
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -93,6 +94,21 @@
     border: 1px solid var(--border); border-left: 4px solid var(--critical);
     background: color-mix(in srgb, var(--critical) 7%, var(--surface));
   }
+  .node-tag {
+    display: inline-flex; align-items: center; font-size: 11px; font-weight: 700;
+    padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+    border: 1px solid var(--border); background: var(--grid); color: var(--ink);
+  }
+  .alert-group { margin-bottom: 16px; }
+  .alert-group:last-child { margin-bottom: 0; }
+  .alert-group-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    margin-bottom: 8px; font-size: 13px;
+  }
+  .alert-group-head .node-tag {
+    font-size: 12px; padding: 3px 10px;
+    background: var(--surface); border-color: var(--axis);
+  }
 
   h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
   h3 { font-size: 14px; font-weight: 600; margin: 0; }
@@ -115,6 +131,31 @@
   .chip.good { color: var(--good-ink); border: 1px solid rgba(10, 172, 35, 0.4); background: transparent; }
   .chip.warning { background: var(--warning); color: #0b0b0b; }
   .chip.critical { background: var(--critical); color: #ffffff; }
+  .chip.muted { background: var(--grid); color: var(--ink-2); }
+
+  /* Susturma çubuğu */
+  .mute-bar {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-size: 13px; margin-bottom: 14px; padding: 8px 12px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--surface);
+  }
+  .mute-bar.on { border-left: 4px solid var(--warning); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); }
+  .mute-bar select, .mute-bar button, .range-bar button {
+    font: inherit; font-size: 13px; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--border); border-radius: 8px; padding: 5px 10px; cursor: pointer;
+  }
+  .mute-bar button:hover, .range-bar button:hover { border-color: var(--axis); }
+  .mute-bar .spacer { flex: 1; }
+
+  /* Zaman aralığı çubuğu */
+  .range-bar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-size: 13px; margin-bottom: 12px;
+  }
+  .range-bar .seg { display: inline-flex; gap: 6px; }
+  .range-bar button.active { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); font-weight: 600; }
+  .range-bar .uptime { margin-left: auto; color: var(--ink-2); }
+  .range-bar .uptime b { color: var(--ink); font-variant-numeric: tabular-nums; }
 
   /* Aktif alarmlar */
   .ok-banner { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
@@ -141,6 +182,20 @@
   .tile-label { font-size: 13px; color: var(--ink-2); font-weight: 600; }
   .tile-value { font-size: 34px; font-weight: 700; letter-spacing: -0.8px; line-height: 1.05; }
   .tile-sub { font-size: 12px; color: var(--ink-2); }
+
+  /* Genel görünüm: cihaz özet kartları */
+  .ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .ov-card { display: flex; flex-direction: column; gap: 10px; }
+  .ov-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .ov-stats { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
+  .ov-stats b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .ov-alerts { font-size: 13px; }
+  .ov-open {
+    align-self: flex-start; font: inherit; font-size: 13px; color: var(--ink);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 8px; padding: 5px 10px; cursor: pointer;
+  }
+  .ov-open:hover { border-color: var(--axis); }
 
   /* Grafikler */
   .charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -256,6 +311,7 @@
 
 <main>
   <nav id="node-tabs" class="node-tabs" aria-label="İzlenen cihazlar" hidden></nav>
+  <div id="mute-bar" class="mute-bar" hidden></div>
   <div id="node-banner"></div>
 
   <section>
@@ -263,74 +319,89 @@
     <div class="card" id="active-alerts"><span class="empty">Yükleniyor…</span></div>
   </section>
 
-  <section class="tiles" id="tiles"></section>
+  <div id="overview" hidden></div>
 
-  <section class="card">
-    <h2>İzlenen Servisler ve Portlar</h2>
-    <div id="services"><span class="empty">Yükleniyor…</span></div>
-  </section>
+  <div id="node-view">
+    <section class="tiles" id="tiles"></section>
 
-  <section class="card">
-    <div class="log-head">
-      <h2>Log Hataları <span class="muted" id="log-errors-count"></span></h2>
-      <div class="log-filters">
-        <input type="search" id="log-filter-text" placeholder="Satırda ara…" aria-label="Log hatalarında ara">
-        <select id="log-filter-sev" aria-label="Seviye filtresi">
-          <option value="">Tüm seviyeler</option>
-          <option value="critical">Kritik</option>
-          <option value="warning">Uyarı</option>
-        </select>
+    <section class="card">
+      <h2>İzlenen Servisler ve Portlar</h2>
+      <div id="services"><span class="empty">Yükleniyor…</span></div>
+    </section>
+
+    <section class="card">
+      <div class="log-head">
+        <h2>Log Hataları <span class="muted" id="log-errors-count"></span></h2>
+        <div class="log-filters">
+          <input type="search" id="log-filter-text" placeholder="Satırda ara…" aria-label="Log hatalarında ara">
+          <select id="log-filter-sev" aria-label="Seviye filtresi">
+            <option value="">Tüm seviyeler</option>
+            <option value="critical">Kritik</option>
+            <option value="warning">Uyarı</option>
+          </select>
+        </div>
       </div>
+      <div class="table-scroll log-scroll" id="log-errors"><span class="empty">Henüz log hatası yok.</span></div>
+    </section>
+
+    <div class="range-bar" id="range-bar">
+      <span>Zaman aralığı:</span>
+      <span class="seg" id="range-buttons">
+        <button type="button" data-range="3600">1 saat</button>
+        <button type="button" data-range="21600">6 saat</button>
+        <button type="button" data-range="86400">24 saat</button>
+        <button type="button" data-range="604800">7 gün</button>
+      </span>
+      <span class="uptime" id="uptime-label"></span>
     </div>
-    <div class="table-scroll log-scroll" id="log-errors"><span class="empty">Henüz log hatası yok.</span></div>
-  </section>
 
-  <section class="charts">
-    <article class="card chart-card" data-chart="cpu">
-      <header class="chart-head">
-        <h3>CPU Kullanımı <span class="unit">(%)</span></h3>
-        <div class="legend"></div>
-      </header>
-      <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
-    </article>
-    <article class="card chart-card" data-chart="ram">
-      <header class="chart-head">
-        <h3>Bellek (RAM) Kullanımı <span class="unit">(%)</span></h3>
-        <div class="legend"></div>
-      </header>
-      <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
-    </article>
-    <article class="card chart-card" data-chart="net">
-      <header class="chart-head">
-        <h3>Ağ Trafiği <span class="unit">(KB/s)</span></h3>
-        <div class="legend"></div>
-      </header>
-      <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
-    </article>
-    <article class="card chart-card" data-chart="diskio">
-      <header class="chart-head">
-        <h3>Disk G/Ç <span class="unit">(KB/s)</span></h3>
-        <div class="legend"></div>
-      </header>
-      <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
-    </article>
-  </section>
+    <section class="charts">
+      <article class="card chart-card" data-chart="cpu">
+        <header class="chart-head">
+          <h3>CPU Kullanımı <span class="unit">(%)</span></h3>
+          <div class="legend"></div>
+        </header>
+        <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
+      </article>
+      <article class="card chart-card" data-chart="ram">
+        <header class="chart-head">
+          <h3>Bellek (RAM) Kullanımı <span class="unit">(%)</span></h3>
+          <div class="legend"></div>
+        </header>
+        <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
+      </article>
+      <article class="card chart-card" data-chart="net">
+        <header class="chart-head">
+          <h3>Ağ Trafiği <span class="unit">(KB/s)</span></h3>
+          <div class="legend"></div>
+        </header>
+        <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
+      </article>
+      <article class="card chart-card" data-chart="diskio">
+        <header class="chart-head">
+          <h3>Disk G/Ç <span class="unit">(KB/s)</span></h3>
+          <div class="legend"></div>
+        </header>
+        <div class="chart-wrap"><canvas></canvas><div class="tooltip" hidden></div></div>
+      </article>
+    </section>
 
-  <section class="two-col">
-    <article class="card">
-      <h2>Disk Kullanımı</h2>
-      <div id="disks"><span class="empty">Yükleniyor…</span></div>
-    </article>
-    <article class="card">
-      <h2>En Aktif Süreçler</h2>
-      <div class="table-scroll" id="top-procs"><span class="empty">Yükleniyor…</span></div>
-    </article>
-  </section>
+    <section class="two-col">
+      <article class="card">
+        <h2>Disk Kullanımı</h2>
+        <div id="disks"><span class="empty">Yükleniyor…</span></div>
+      </article>
+      <article class="card">
+        <h2>En Aktif Süreçler</h2>
+        <div class="table-scroll" id="top-procs"><span class="empty">Yükleniyor…</span></div>
+      </article>
+    </section>
+  </div>
 
   <section class="card">
     <h2>Son Alarmlar</h2>
     <div class="table-scroll" id="recent-alerts"><span class="empty">Henüz alarm yok.</span></div>
-    <details>
+    <details id="history-details">
       <summary>Ölçüm geçmişi (tablo)</summary>
       <div class="table-scroll" id="history-table"></div>
     </details>
@@ -350,6 +421,27 @@
   const fmtTime = (t) => new Date(t * 1000).toLocaleTimeString("tr-TR", { hour12: false });
   const fmtNum = (v) => (Math.round((v || 0) * 10) / 10).toLocaleString("tr-TR");
   const fmtGB = (b) => (b / 1073741824).toFixed(1) + " GB";
+
+  let currentRange = 3600;
+  try { currentRange = Number(sessionStorage.getItem("sunucu-range")) || 3600; } catch (_) {}
+  function fmtSampleTime(t) {
+    const d = new Date(t * 1000);
+    if (currentRange >= 86400) {
+      const p = (n) => String(n).padStart(2, "0");
+      return `${p(d.getDate())}.${p(d.getMonth() + 1)} ${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+    return d.toLocaleTimeString("tr-TR", { hour12: false });
+  }
+
+  async function postJSON(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return res.json();
+  }
 
   function fmtDuration(sec) {
     if (sec == null) return "—";
@@ -461,7 +553,7 @@
       const rows = this.cfg.series.map((sr) =>
         `<div class="tip-row"><i style="background:var(${sr.varName})"></i>` +
         `<span>${esc(sr.name)}</span><b>${fmtNum(s[sr.key])} ${esc(this.cfg.unit)}</b></div>`).join("");
-      this.tip.innerHTML = `<div class="tip-time">${fmtTime(s.t)}</div>${rows}`;
+      this.tip.innerHTML = `<div class="tip-time">${fmtSampleTime(s.t)}</div>${rows}`;
       this.tip.hidden = false;
       const px = PAD.l + (idx / (n - 1)) * plotW;
       const tipW = this.tip.offsetWidth;
@@ -537,7 +629,7 @@
         else if (i === n - 1) { ctx.textAlign = "right"; }
         else { ctx.textAlign = "center"; }
         ctx.fillStyle = ink2;
-        ctx.fillText(fmtTime(samples[i].t), x, PAD.t + plotH + 7);
+        ctx.fillText(fmtSampleTime(samples[i].t), x, PAD.t + plotH + 7);
       }
 
       // Çizgiler (2px)
@@ -582,11 +674,13 @@
   for (const key of Object.keys(CHARTS)) charts[key] = new LineChart(key, CHARTS[key]);
 
   // ---------- Düğüm sekmeleri ----------
+  const ALL_ID = "__all__";
   let selectedId = null;
   try { selectedId = sessionStorage.getItem("sunucu-node"); } catch (_) {}
   let lastState = null;
   let lastSamples = [];
   let lastLogErrs = [];
+  let lastUptime = null;
 
   function renderLogErrors() {
     const el = $("#log-errors");
@@ -644,7 +738,21 @@
     const nodes = state.nodes || [];
     if (nodes.length < 2) { nav.innerHTML = ""; nav.hidden = true; return; }
     nav.hidden = false;
-    nav.innerHTML = nodes.map((n) => {
+    // Genel sekmesi: tüm cihazların alarmları bir arada
+    let agg = "good", total = 0;
+    for (const n of nodes) {
+      const st = nodeStatus(n);
+      total += (n.active || []).length;
+      if (st === "critical" || st === "offline") agg = "critical";
+      else if (st === "warning" && agg !== "critical") agg = "warning";
+    }
+    const allTab = `<button type="button" class="node-tab${selectedId === ALL_ID ? " selected" : ""}" data-id="${ALL_ID}"
+      aria-pressed="${selectedId === ALL_ID}" aria-label="Genel görünüm — tüm cihazlar — ${NODE_TEXT[agg]}">
+      <span class="st ${agg}" aria-hidden="true">${NODE_ICON[agg]}</span>
+      <span>Genel</span>
+      ${total ? `<span class="cnt${agg === "warning" ? " warning" : ""}">${total}</span>` : ""}
+    </button>`;
+    nav.innerHTML = allTab + nodes.map((n) => {
       const st = nodeStatus(n);
       const cnt = (n.active || []).length;
       const cntCls = st === "warning" ? " warning" : "";
@@ -672,55 +780,175 @@
     </article>`;
   }
 
+  function renderMuteBar(node) {
+    const el = $("#mute-bar");
+    if (!node || !lastState) { el.hidden = true; el.innerHTML = ""; return; }
+    el.hidden = false;
+    const m = node.muted;
+    if (m) {
+      const rem = fmtDuration(Math.max(0, m.until - lastState.now));
+      const reason = m.reason ? ` — ${esc(m.reason)}` : "";
+      el.classList.add("on");
+      el.innerHTML = `<span class="chip muted">🔇 Susturuldu</span>
+        <span><b>${esc(node.name)}</b> için alarm bildirimleri kapalı${reason} • kalan ${rem}</span>
+        <span class="spacer"></span>
+        ${m.maintenance ? "" : '<button type="button" id="unmute-btn">Susturmayı kaldır</button>'}`;
+      const btn = $("#unmute-btn", el);
+      if (btn) btn.addEventListener("click", async () => {
+        try { await postJSON("/api/unmute", { scope: m.scope || node.id }); refresh(); } catch (_) {}
+      });
+    } else {
+      el.classList.remove("on");
+      el.innerHTML = `<span class="muted">Alarm bildirimleri açık</span>
+        <span class="spacer"></span>
+        <select id="mute-dur" aria-label="Susturma süresi">
+          <option value="15">15 dk</option>
+          <option value="30" selected>30 dk</option>
+          <option value="60">1 saat</option>
+          <option value="240">4 saat</option>
+          <option value="480">8 saat</option>
+        </select>
+        <button type="button" id="mute-btn">🔇 Bu düğümü sustur</button>`;
+      const btn = $("#mute-btn", el);
+      if (btn) btn.addEventListener("click", async () => {
+        const minutes = Number($("#mute-dur", el).value) || 30;
+        try { await postJSON("/api/mute", { scope: node.id, minutes }); refresh(); } catch (_) {}
+      });
+    }
+  }
+
+  const RANGE_LABELS = { 3600: "son 1 saat", 21600: "son 6 saat", 86400: "son 24 saat", 604800: "son 7 gün" };
+  function renderRangeBar() {
+    for (const b of document.querySelectorAll("#range-buttons button")) {
+      b.classList.toggle("active", Number(b.dataset.range) === currentRange);
+    }
+    const up = $("#uptime-label");
+    if (lastUptime && lastUptime.uptime_pct != null) {
+      const pct = lastUptime.uptime_pct.toLocaleString("tr-TR", { maximumFractionDigits: 2 });
+      up.innerHTML = `Erişilebilirlik: <b>%${pct}</b> <span class="muted">(${RANGE_LABELS[currentRange] || currentRange + " sn"})</span>`;
+    } else {
+      up.innerHTML = `Erişilebilirlik: <b>—</b>`;
+    }
+  }
+
+  function alertBelongsTo(a, node) {
+    if (!node) return false;
+    if (a.node_id) return a.node_id === node.id;
+    return a.node === node.name;
+  }
+
+  function alertItemHTML(a, now) {
+    const sev = a.severity === "critical" ? "critical" : "warning";
+    return `<div class="alert-item ${sev}">
+      ${chip(sev)}
+      ${a.muted ? `<span class="chip muted" title="${esc(a.mute_reason || "")}">🔇 Susturuldu</span>` : ""}
+      <div class="alert-body"><b>${esc(a.title)}</b><span>${esc(a.message)}</span></div>
+      <span class="alert-since">${fmtDuration(now - a.since)} önce başladı</span>
+    </div>`;
+  }
+
+  function renderOverview(state) {
+    const nodes = state.nodes || [];
+    $("#overview").innerHTML = `<section class="ov-grid">${nodes.map((n) => {
+      const st = nodeStatus(n);
+      const chipSev = st === "offline" ? "critical" : st;
+      const label = st === "offline" ? "Erişilemiyor" : SEV_LABEL[st];
+      const m = n.metrics;
+      let maxDisk = 0;
+      if (m) for (const d of m.disks || []) maxDisk = Math.max(maxDisk, d.percent);
+      const cnt = (n.active || []).length;
+      return `<article class="card ov-card">
+        <div class="ov-head">
+          <h3>${esc(n.name)}</h3>
+          <span class="chip ${chipSev}">${SEV_ICON[chipSev]} ${label}</span>
+        </div>
+        <div class="ov-stats">
+          <span>CPU <b>${m ? fmtNum(m.cpu.percent) + "%" : "—"}</b></span>
+          <span>RAM <b>${m ? fmtNum(m.ram.percent) + "%" : "—"}</b></span>
+          <span>Disk <b>${m ? fmtNum(maxDisk) + "%" : "—"}</b></span>
+        </div>
+        <div class="ov-alerts">${cnt
+          ? `<b>${cnt} aktif alarm</b>`
+          : '<span class="muted">Aktif alarm yok</span>'}</div>
+        <button type="button" class="ov-open" data-id="${esc(n.id)}">Cihazı görüntüle →</button>
+      </article>`;
+    }).join("")}</section>`;
+  }
+
   function render(state, node, samples) {
+    const isAll = selectedId === ALL_ID && (state.nodes || []).length >= 2;
     renderTabs(state);
+    renderMuteBar(isAll ? null : node);
+    renderRangeBar();
+    $("#overview").hidden = !isAll;
+    $("#node-view").hidden = isAll;
+    $("#history-details").hidden = isAll;
     const th = state.thresholds;
     const m = node ? node.metrics : null;
     const mon = (node && node.monitors) || {};
 
     // Erişilemeyen düğüm uyarısı
     const bannerEl = $("#node-banner");
-    if (node && node.online === false) {
+    if (!isAll && node && node.online === false) {
       bannerEl.innerHTML = `<div class="node-banner"><span class="chip critical">■ Erişilemiyor</span>
         <span><b>${esc(node.name)}</b> düğümüne ulaşılamıyor: ${esc(node.last_error || "bilinmeyen hata")}${m ? " — aşağıda son bilinen değerler var." : ""}</span></div>`;
     } else {
       bannerEl.innerHTML = "";
     }
 
-    // Üst satır (seçili düğüm)
+    // Üst satır (Genel görünüm veya seçili düğüm)
     const parts = [];
-    if (node) {
+    if (isAll) {
+      const nodes = state.nodes || [];
+      parts.push("Genel görünüm");
+      parts.push(nodes.length + " cihaz");
+      parts.push(state.active.length + " aktif alarm");
+      parts.push(`Ölçüm: ${state.interval} sn`);
+    } else if (node) {
       parts.push(node.host.hostname || node.name);
       if (node.host.platform && node.host.platform !== "uzak") parts.push(node.host.platform);
       if (node.remote && node.url) parts.push(node.url);
       if (m && m.uptime != null) parts.push("Çalışma süresi: " + fmtDuration(m.uptime));
       if (m) parts.push(m.process_count + " süreç");
-      parts.push(`İzlenen: ${mon.processes || 0} süreç, ${mon.ports || 0} port, ${mon.logs || 0} log dosyası`);
+      parts.push(`İzlenen: ${mon.processes || 0} süreç, ${mon.ports || 0} port, ${mon.urls || 0} URL, ${mon.logs || 0} log dosyası`);
+      parts.push(`Ölçüm: ${state.interval} sn`);
     } else {
       parts.push("Düğüm yok");
+      parts.push(`Ölçüm: ${state.interval} sn`);
     }
-    parts.push(`Ölçüm: ${state.interval} sn`);
     $("#hostline").textContent = parts.join(" • ");
     $("#updated").textContent = "Son güncelleme " + fmtTime(state.now);
 
-    // Aktif alarmlar (tüm düğümler)
+    // Aktif alarmlar: Genel → cihazlara göre gruplu tümü, cihaz sekmesi → sadece o cihaz
     const activeEl = $("#active-alerts");
-    if (!state.active.length) {
-      activeEl.innerHTML = `<div class="ok-banner">${chip("good")} Aktif alarm yok — tüm izlenen değerler eşiklerin altında.</div>`;
-    } else {
-      activeEl.innerHTML = state.active.map((a) => {
-        const sev = a.severity === "critical" ? "critical" : "warning";
-        return `<div class="alert-item ${sev}">
-          ${chip(sev)}
-          <div class="alert-body"><b>${esc(a.title)}</b><span>${esc(a.message)}</span></div>
-          <span class="alert-since">${fmtDuration(state.now - a.since)} önce başladı</span>
+    if (isAll) {
+      const nodes = state.nodes || [];
+      activeEl.innerHTML = nodes.map((n) => {
+        const list = state.active.filter((a) => alertBelongsTo(a, n));
+        const offline = n.online === false;
+        const head = `<div class="alert-group-head">
+          <span class="node-tag">${esc(n.name)}</span>
+          ${offline ? '<span class="chip critical">■ Erişilemiyor</span>' : ""}
+          <span class="muted">${list.length ? list.length + " aktif alarm" : "aktif alarm yok"}</span>
         </div>`;
+        const body = list.length
+          ? list.map((a) => alertItemHTML(a, state.now)).join("")
+          : `<div class="ok-banner">${chip("good")} Alarm yok — değerler eşiğin altında.</div>`;
+        return `<div class="alert-group">${head}${body}</div>`;
       }).join("");
+    } else {
+      const list = node ? state.active.filter((a) => alertBelongsTo(a, node)) : [];
+      if (!list.length) {
+        activeEl.innerHTML = `<div class="ok-banner">${chip("good")} Aktif alarm yok — tüm izlenen değerler eşiklerin altında.</div>`;
+      } else {
+        activeEl.innerHTML = list.map((a) => alertItemHTML(a, state.now)).join("");
+      }
     }
 
-    // Son alarmlar (tüm düğümler)
+    // Son alarmlar: Genel → tümü, cihaz sekmesi → sadece o cihazın alarmları
     const alertsEl = $("#recent-alerts");
-    const alerts = (state.alerts || []).slice().reverse();
+    let alerts = (state.alerts || []).slice().reverse();
+    if (!isAll && node) alerts = alerts.filter((a) => alertBelongsTo(a, node));
     if (!alerts.length) {
       alertsEl.innerHTML = '<span class="empty">Henüz alarm yok.</span>';
     } else {
@@ -730,9 +958,14 @@
           const sev = SEV_ICON[a.severity] ? a.severity : "warning";
           return `<tr><td class="num">${fmtTime(a.t)}</td>
             <td class="sev-cell ${esc(sev)}">${SEV_ICON[sev]} ${SEV_LABEL[sev]}</td>
-            <td>${esc(a.node || "—")}</td>
-            <td>${esc(a.title)}</td><td>${esc(a.message)}</td></tr>`;
+            <td>${esc(a.node || (isAll ? "—" : (node && node.name) || "—"))}</td>
+            <td>${esc(a.title)}</td><td>${esc(a.message)}${a.muted ? ' <span class="muted">(susturuldu)</span>' : ""}</td></tr>`;
         }).join("")}</tbody></table>`;
+    }
+
+    if (isAll) {
+      renderOverview(state);
+      return;
     }
 
     // Geçmiş tablosu (erişilebilirlik için tablo görünümü)
@@ -778,31 +1011,44 @@
     const services = node.services || [];
     const svcDown = services.filter((s) => s.ok === false).length;
     const svcUp = services.length - svcDown;
-    const procCount = services.filter((s) => s.kind === "process").length;
-    const portCount = services.filter((s) => s.kind === "port").length;
-    const logCount = services.filter((s) => s.kind === "log").length;
-    const svcSub = services.length
-      ? `${procCount} süreç, ${portCount} port, ${logCount} log`
-      : "Tanımlı izleme yok";
+    const countKind = (k) => services.filter((s) => s.kind === k).length;
+    const svcParts = [];
+    if (countKind("process")) svcParts.push(`${countKind("process")} süreç`);
+    if (countKind("port")) svcParts.push(`${countKind("port")} port`);
+    if (countKind("url")) svcParts.push(`${countKind("url")} URL`);
+    if (countKind("log")) svcParts.push(`${countKind("log")} log`);
+    const svcSub = svcParts.length ? svcParts.join(", ") : "Tanımlı izleme yok";
     const svcEl = $("#services");
     if (!services.length) {
-      svcEl.innerHTML = '<span class="empty">Bu düğüm için izlenen süreç, port veya log tanımlı değil (config.json → processes / ports / log_watch).</span>';
+      svcEl.innerHTML = '<span class="empty">Bu düğüm için izlenen süreç, port, URL veya log tanımlı değil (config.json → processes / ports / urls / log_watch).</span>';
     } else {
       svcEl.innerHTML = `<div class="svc-list">${services.map((s) => {
         const ok = s.ok !== false;
         const sev = ok ? "good" : "critical";
         let kind, detail, stateText;
         if (s.kind === "process") {
-          kind = "Süreç"; detail = s.name; stateText = ok ? "Çalışıyor" : "Çalışmıyor";
+          kind = "Süreç"; detail = s.name !== s.label ? s.name : ""; stateText = ok ? "Çalışıyor" : "Çalışmıyor";
         } else if (s.kind === "port") {
           kind = "Port"; detail = `${s.host}:${s.port}`; stateText = ok ? "Dinleniyor" : "Kapalı";
+        } else if (s.kind === "url") {
+          kind = "URL";
+          const bits = [];
+          if (ok) {
+            if (s.status != null) bits.push(`HTTP ${s.status}`);
+            if (s.ms != null) bits.push(`${fmtNum(s.ms)} ms`);
+          } else if (s.error) {
+            bits.push(s.error);
+          }
+          if (s.cert_days != null) bits.push(`sertifika ${Math.round(s.cert_days)} gün`);
+          detail = bits.join(" • ");
+          stateText = ok ? "Yanıt veriyor" : "Erişilemiyor";
         } else {
-          kind = "Log"; detail = s.name; stateText = ok ? "Sorunsuz" : "Erişilemiyor";
+          kind = "Log"; detail = ""; stateText = ok ? "Sorunsuz" : "Erişilemiyor";
         }
-        const showDetail = s.kind === "port" || s.name !== s.label;
+        const showUrl = s.kind === "url" && s.name !== s.label;
         return `<div class="svc-row ${sev}">
           <span class="svc-kind">${kind}</span>
-          <span class="svc-name"><b>${esc(s.label)}</b>${showDetail ? `<span class="muted mono">${esc(detail)}</span>` : ""}</span>
+          <span class="svc-name"><b>${esc(s.label)}</b>${showUrl ? `<span class="muted">${esc(s.name)}</span>` : ""}${detail ? `<span class="muted mono">${esc(detail)}</span>` : ""}</span>
           <span class="chip ${sev}">${SEV_ICON[sev]} ${stateText}</span>
         </div>`;
       }).join("")}</div>`;
@@ -848,15 +1094,31 @@
   $("#log-filter-text").addEventListener("input", renderLogErrors);
   $("#log-filter-sev").addEventListener("change", renderLogErrors);
 
+  $("#range-buttons").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-range]");
+    if (!btn) return;
+    currentRange = Number(btn.dataset.range) || 3600;
+    try { sessionStorage.setItem("sunucu-range", String(currentRange)); } catch (_) {}
+    refresh();
+  });
+
   $("#node-tabs").addEventListener("click", (e) => {
     const btn = e.target.closest(".node-tab");
     if (!btn) return;
     selectedId = btn.dataset.id;
     try { sessionStorage.setItem("sunucu-node", selectedId); } catch (_) {}
     if (lastState) {
-      const node = (lastState.nodes || []).find((n) => n.id === selectedId);
-      if (node) render(lastState, node, lastSamples);
+      const node = (lastState.nodes || []).find((n) => n.id === selectedId) || null;
+      render(lastState, node, lastSamples);
     }
+    refresh();
+  });
+
+  $("#overview").addEventListener("click", (e) => {
+    const btn = e.target.closest("button.ov-open[data-id]");
+    if (!btn) return;
+    selectedId = btn.dataset.id;
+    try { sessionStorage.setItem("sunucu-node", selectedId); } catch (_) {}
     refresh();
   });
 
@@ -867,17 +1129,25 @@
       const state = await stateRes.json();
       lastState = state;
       const nodes = state.nodes || [];
-      if (!selectedId || !nodes.some((n) => n.id === selectedId)) {
-        selectedId = nodes.length ? nodes[0].id : null;
+      const canAll = nodes.length >= 2;
+      if (selectedId === ALL_ID) {
+        if (!canAll) selectedId = nodes.length ? nodes[0].id : null;
+      } else if (!selectedId || !nodes.some((n) => n.id === selectedId)) {
+        selectedId = canAll ? ALL_ID : (nodes.length ? nodes[0].id : null);
       }
-      const node = nodes.find((n) => n.id === selectedId);
+      const isAll = selectedId === ALL_ID;
+      const node = nodes.find((n) => n.id === selectedId) || null;
       let samples = [];
-      if (node) {
-        const histRes = await fetch("/api/history?node=" + encodeURIComponent(node.id));
-        if (histRes.ok) samples = (await histRes.json()).samples || [];
+      lastUptime = null;
+      if (node && !isAll) {
+        const histRes = await fetch("/api/history?node=" + encodeURIComponent(node.id) + "&range=" + currentRange);
+        if (histRes.ok) {
+          lastUptime = await histRes.json();
+          samples = lastUptime.samples || [];
+        }
       }
       lastSamples = samples;
-      render(state, node, samples);
+      render(state, isAll ? null : node, samples);
       setConn(true);
     } catch (err) {
       setConn(false);

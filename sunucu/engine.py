@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -14,6 +15,7 @@ from pathlib import Path
 from .alerts import AlertDispatcher
 from .checks import (
     LogWatcher,
+    check_http,
     check_port,
     prepare_log_entries,
     process_is_running,
@@ -21,6 +23,7 @@ from .checks import (
     threshold_severity,
 )
 from .collector import Collector, host_info
+from .storage import HistoryStore
 
 
 class RemoteError(Exception):
@@ -106,6 +109,7 @@ class Node:
         self.watcher = None if remote else LogWatcher(log_entries or [])
         self.processes: list[dict] = cfg_entry.get("processes", [])
         self.ports: list[dict] = cfg_entry.get("ports", [])
+        self.urls: list[dict] = cfg_entry.get("urls", [])
         self.log_count: int = len(self.watcher.entries) if self.watcher else 0
         self.history: deque = deque(maxlen=history_size)
         self.latest: dict | None = None
@@ -156,9 +160,19 @@ class MonitorEngine:
         self.alert_log: deque = deque(maxlen=200)
         self._oneshot_last: dict[str, float] = {}
         self._oneshot_suppressed: dict[str, int] = {}
+        self.mutes: dict[str, dict] = {}          # scope -> {"until", "reason", "created"}
+        self._maint_windows: list[dict] = config.get("maintenance", [])
         self.started_at = time.time()
         self.nodes: list[Node] = self._build_nodes(config)
         self._multi = len(self.nodes) > 1
+        self.storage = HistoryStore(base_dir / "history.db",
+                                    config.get("history_retention_days", 7))
+        for node in self.nodes:
+            try:
+                for sample in self.storage.recent(node.id, node.history.maxlen or 720):
+                    node.history.append(sample)
+            except Exception as exc:  # bozuk/eski veritabanı izlemeyi engellemesin
+                print(f"[uyarı] Geçmiş yüklenemedi ({node.id}): {exc}", file=sys.stderr)
 
     def _build_nodes(self, cfg: dict) -> list[Node]:
         nodes: list[Node] = []
@@ -195,6 +209,74 @@ class MonitorEngine:
 
     def close(self) -> None:
         self.dispatcher.close()
+        self.storage.close()
+
+    # ---- susturma / bakım penceresi ----
+
+    def mute(self, scope: str, minutes: float, reason: str = "") -> dict:
+        """Belirli bir süre alarm bildirimlerini susturur.
+        scope: 'all' (tümü), düğüm id'si (o düğüm) veya tam alarm anahtarı (tek kontrol)."""
+        try:
+            minutes = float(minutes)
+        except (TypeError, ValueError):
+            minutes = 30.0
+        minutes = max(1.0, min(60.0 * 24 * 365, minutes))
+        now = time.time()
+        entry = {"scope": scope, "until": now + minutes * 60, "reason": reason or "", "created": now}
+        with self._lock:
+            self.mutes[scope] = entry
+        return entry
+
+    def unmute(self, scope: str) -> bool:
+        with self._lock:
+            return self.mutes.pop(scope, None) is not None
+
+    def _maintenance_for(self, node: Node, now: float) -> dict | None:
+        if not self._maint_windows:
+            return None
+        lt = time.localtime(now)
+        mins = lt.tm_hour * 60 + lt.tm_min
+        wd = lt.tm_wday  # 0 = pazartesi
+        for w in self._maint_windows:
+            if w["node"] not in ("*", node.id, node.name):
+                continue
+            if w["days"] and wd not in w["days"]:
+                continue
+            start, end = w["start"], w["end"]
+            if start < end:
+                active = start <= mins < end
+                remaining = (end - mins) * 60 - lt.tm_sec
+            else:  # gece yarısını aşan pencere (ör. 23:00 - 01:00)
+                active = mins >= start or mins < end
+                if mins >= start:
+                    remaining = (24 * 60 - mins + end) * 60 - lt.tm_sec
+                else:
+                    remaining = (end - mins) * 60 - lt.tm_sec
+            if active:
+                return {"name": w["name"], "node": w["node"], "maintenance": True,
+                        "until": now + max(0, remaining), "reason": f"Bakım penceresi: {w['name']}"}
+        return None
+
+    def _mute_for(self, alert_key: str, node: Node | None) -> dict | None:
+        """Alarm susturulmuşsa bilgisini döndürür (bildirim gönderilmez)."""
+        now = time.time()
+        if node is not None:
+            maint = self._maintenance_for(node, now)
+            if maint:
+                return maint
+        with self._lock:
+            for scope in [s for s, m in self.mutes.items() if m["until"] <= now]:
+                self.mutes.pop(scope, None)
+            candidates = {"all", alert_key}
+            if node is not None:
+                candidates.add(node.id)
+            for scope, m in self.mutes.items():
+                if scope in candidates:
+                    return dict(m, maintenance=False)
+        return None
+
+    def _node_mute(self, node: Node) -> dict | None:
+        return self._mute_for("", node)
 
     # ---- ana döngü adımı ----
 
@@ -213,6 +295,10 @@ class MonitorEngine:
     def _node_offline(self, node: Node, reason: str) -> None:
         node.online = False
         node.last_error = reason
+        try:
+            self.storage.add(node.id, None)
+        except Exception:
+            pass
         title = self._title(node, "Düğüm Erişilemez")
         conditions = {
             self._key(node, "offline"): (
@@ -305,6 +391,37 @@ class MonitorEngine:
                     f"{host}:{port} adresine bağlanılamıyor (servis çalışmıyor olabilir)",
                 )
 
+        # HTTP/HTTPS URL kontrolleri (merkez makineden istenir) + TLS sertifika süresi
+        for u in node.urls:
+            url = str(u["url"])
+            label = u.get("name") or url
+            key = self._key(node, f"url:{url}")
+            res = check_http(u)
+            cert_days = res.get("cert_days")
+            services.append({
+                "kind": "url", "label": label, "name": url, "ok": bool(res["ok"]),
+                "status": res.get("status"), "ms": res.get("ms"),
+                "cert_days": cert_days, "error": res.get("error"),
+            })
+            if not res["ok"]:
+                sev = "critical" if u.get("critical", True) else "warning"
+                detail = f"{url} yanıt vermiyor: {res.get('error') or 'bilinmeyen hata'}"
+                if res.get("status") is not None:
+                    detail += f" (HTTP {res['status']}, {res.get('ms')} ms)"
+                conditions[key] = (sev, self._title(node, f"URL: {label}"), detail)
+            if isinstance(cert_days, (int, float)):
+                warn_days = float(u.get("cert_warn_days", 14))
+                if cert_days <= 0:
+                    conditions[self._key(node, f"cert:{url}")] = (
+                        "critical", self._title(node, f"Sertifika: {label}"),
+                        f"{url} TLS sertifikasının süresi dolmuş ({cert_days:g} gün)",
+                    )
+                elif cert_days <= warn_days:
+                    conditions[self._key(node, f"cert:{url}")] = (
+                        "warning", self._title(node, f"Sertifika: {label}"),
+                        f"{url} TLS sertifikasının süresi {int(cert_days)} gün içinde doluyor",
+                    )
+
         # Log dosyası sonuçları (yerelde doğrudan, uzakta ajanın yanıtından)
         one_shots = []
         log_errors: list[dict] = []
@@ -348,7 +465,12 @@ class MonitorEngine:
             node.services = services
             for err in log_errors:
                 node.log_errors.append(err)
-            node.history.append(_history_sample(m))
+            sample = _history_sample(m)
+            node.history.append(sample)
+        try:
+            self.storage.add(node.id, sample)
+        except Exception:
+            pass
 
         self._reconcile(node, conditions)
         self._handle_one_shots(node, one_shots)
@@ -407,10 +529,15 @@ class MonitorEngine:
                         ))
 
             for event in events:
+                mute = self._mute_for(event["key"], node)
+                if mute:
+                    event["muted"] = True
+                    event["mute_reason"] = mute.get("reason") or ""
                 self.alert_log.append(event)
 
         for event in events:
-            self.dispatcher.dispatch(event)
+            if not event.get("muted"):
+                self.dispatcher.dispatch(event)
 
     def _handle_one_shots(self, node: Node, one_shots: list) -> None:
         now = time.time()
@@ -429,9 +556,14 @@ class MonitorEngine:
             if suppressed:
                 message += f" [önceki sessiz dönemde {suppressed} satır daha]"
             event = self._event("alert", sev, key, title, message, now, node)
+            mute = self._mute_for(key, node)
+            if mute:
+                event["muted"] = True
+                event["mute_reason"] = mute.get("reason") or ""
             with self._lock:
                 self.alert_log.append(event)
-            self.dispatcher.dispatch(event)
+            if not event.get("muted"):
+                self.dispatcher.dispatch(event)
 
     # ---- panel API'si ----
 
@@ -444,8 +576,17 @@ class MonitorEngine:
 
     def state(self) -> dict:
         with self._lock:
+            now = time.time()
             active_list = sorted(self.active.values(),
                                  key=lambda a: (a["severity"] != "critical", a["since"]))
+            active_out = []
+            for a in active_list:
+                item = dict(a)
+                mute = self._mute_for(a["key"], self._find_node(a.get("node_id")))
+                if mute:
+                    item["muted"] = True
+                    item["mute_reason"] = mute.get("reason") or ""
+                active_out.append(item)
             nodes_out = []
             for node in self.nodes:
                 nodes_out.append({
@@ -458,31 +599,51 @@ class MonitorEngine:
                     "last_seen": node.last_seen,
                     "host": node.host,
                     "metrics": node.latest,
-                    "active": [dict(a) for a in active_list if a.get("node_id") == node.id],
+                    "active": [dict(a) for a in active_out if a.get("node_id") == node.id],
                     "monitors": {
                         "processes": len(node.processes),
                         "ports": len(node.ports),
+                        "urls": len(node.urls),
                         "logs": node.log_count,
                     },
                     "services": [dict(s) for s in node.services],
                     "log_errors": [dict(e) for e in list(node.log_errors)[-50:]],
-                    "uptime": (time.time() - self.started_at),
+                    "muted": self._node_mute(node),
+                    "uptime": (now - self.started_at),
                 })
             return {
-                "now": time.time(),
+                "now": now,
                 "interval": self.cfg["interval_seconds"],
                 "cooldown": self.cfg["alert_cooldown_seconds"],
                 "thresholds": self.cfg["thresholds"],
                 "nodes": nodes_out,
-                "active": [dict(a) for a in active_list],
+                "active": active_out,
                 "alerts": list(self.alert_log)[-60:],
+                "mutes": [dict(m, remaining=max(0.0, m["until"] - now))
+                          for m in self.mutes.values() if m["until"] > now],
             }
 
-    def history_data(self, node_id: str | None = None) -> dict:
+    def history_data(self, node_id: str | None = None, range_seconds: float = 3600) -> dict:
         node = self._find_node(node_id) or self.nodes[0]
-        with self._lock:
-            return {
-                "node": node.id,
-                "interval": self.cfg["interval_seconds"],
-                "samples": list(node.history),
-            }
+        try:
+            range_seconds = float(range_seconds)
+        except (TypeError, ValueError):
+            range_seconds = 3600.0
+        range_seconds = max(60.0, min(range_seconds, max(60.0, self.storage.retention_seconds)))
+        now = time.time()
+        since = now - range_seconds
+        try:
+            samples = self.storage.samples(node.id, since, max_points=720)
+            up = self.storage.uptime(node.id, since)
+        except Exception:
+            with self._lock:
+                samples = list(node.history)
+            up = {"samples": 0, "online": 0, "uptime_pct": None}
+        return {
+            "node": node.id,
+            "interval": self.cfg["interval_seconds"],
+            "range": range_seconds,
+            "since": since,
+            "samples": samples,
+            "uptime_pct": up["uptime_pct"],
+        }

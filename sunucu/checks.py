@@ -5,6 +5,11 @@ from __future__ import annotations
 import os
 import re
 import socket
+import ssl
+import time
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
 
 import psutil
 
@@ -54,6 +59,99 @@ def check_port(host: str, port: int, timeout: float = 2.0) -> bool:
             return True
     except OSError:
         return False
+
+
+def _cert_expiry_days(host: str, port: int, timeout: float) -> float | None:
+    """HTTPS sertifikasının kalan geçerlilik süresi (gün); alınamazsa None."""
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+                cert = ssock.getpeercert()
+        not_after = cert.get("notAfter")
+        if not not_after:
+            return None
+        return (ssl.cert_time_to_seconds(not_after) - time.time()) / 86400.0
+    except (OSError, ssl.SSLError, ValueError):
+        return None
+
+
+def check_http(entry: dict) -> dict:
+    """URL'yi GET ile dener: durum kodu, yanıt süresi, içerik ve TLS sertifika süresi."""
+    url = str(entry.get("url") or "")
+    timeout = float(entry.get("timeout", 5.0))
+    result: dict = {"ok": False, "status": None, "ms": None, "error": None, "cert_days": None}
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        result["error"] = "geçersiz URL"
+        return result
+
+    if parts.scheme == "https":
+        days = _cert_expiry_days(parts.hostname, parts.port or 443, timeout)
+        result["cert_days"] = round(days, 1) if days is not None else None
+
+    handlers = []
+    if parts.scheme == "https":
+        ctx = ssl.create_default_context()
+        if not entry.get("verify_tls", True):
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    opener = urllib.request.build_opener(*handlers)
+    req = urllib.request.Request(url, headers={"User-Agent": "sunucu-izleme/1.0"})
+    max_bytes = int(entry.get("max_body_bytes", 262144))
+
+    status = None
+    body = b""
+    start = time.monotonic()
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            status = resp.status
+            body = resp.read(max_bytes)
+    except urllib.error.HTTPError as exc:  # 4xx/5xx de bir yanıttır, durum koduna göre değerlendirilir
+        status = exc.code
+        try:
+            body = exc.read(max_bytes)
+        except Exception:
+            body = b""
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        result["error"] = "zaman aşımı" if isinstance(reason, (TimeoutError, socket.timeout)) else str(reason)
+        return result
+    except (TimeoutError, socket.timeout):
+        result["error"] = "zaman aşımı"
+        return result
+    except (OSError, ValueError) as exc:
+        result["error"] = str(exc)
+        return result
+
+    result["status"] = status
+    result["ms"] = round((time.monotonic() - start) * 1000, 1)
+
+    expect_status = entry.get("expect_status")
+    if expect_status in (None, ""):
+        ok = 200 <= status < 400
+    elif isinstance(expect_status, (list, tuple)):
+        try:
+            ok = status in [int(x) for x in expect_status]
+        except (TypeError, ValueError):
+            ok = 200 <= status < 400
+    else:
+        try:
+            ok = status == int(expect_status)
+        except (TypeError, ValueError):
+            ok = 200 <= status < 400
+
+    if not ok:
+        result["error"] = f"HTTP {status} (beklenmeyen durum kodu)"
+        return result
+    expect_text = entry.get("expect_text")
+    if expect_text:
+        if str(expect_text) not in body.decode("utf-8", "replace"):
+            result["error"] = f"içerikte '{expect_text}' bulunamadı"
+            return result
+    result["ok"] = True
+    return result
 
 
 def prepare_log_entries(raw_entries: list) -> list[dict]:
